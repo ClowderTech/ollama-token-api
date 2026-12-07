@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-ARG RUST_VERSION=1.99.1
+ARG RUST_VERSION=1.100.1
 ARG APP_NAME=ollama-token-api
 ARG UID=1000
 
