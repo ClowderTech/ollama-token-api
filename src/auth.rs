@@ -1,8 +1,10 @@
+use sea_orm::{ColumnTrait, DatabaseConnection, DbErr, EntityTrait, PaginatorTrait, QueryFilter};
 use serde_json::json;
 use warp::reject::Reject;
 use warp::reply::Reply;
 
 use crate::Config;
+use crate::db::tokens;
 
 #[derive(Debug)]
 pub struct Unauthorized;
@@ -62,24 +64,17 @@ pub async fn handle_rejection(
 
 pub async fn verify_token(
     token: &str,
-    db: &mongodb::Database,
+    db: &DatabaseConnection,
     config: &Config,
-) -> Result<bool, mongodb::error::Error> {
+) -> Result<bool, DbErr> {
     if config.testing && token == "testing" {
         return Ok(true);
     }
-    let collection = db.collection::<mongodb::bson::Document>("tokens");
-    match collection
-        .find_one(mongodb::bson::doc! { "token": token })
-        .await
-    {
-        Ok(Some(_)) => Ok(true),
-        Ok(None) => Ok(false),
-        Err(e) => {
-            tracing::error!("MongoDB error verifying token: {}", e);
-            Err(e)
-        }
-    }
+    let found = tokens::Entity::find()
+        .filter(tokens::Column::Token.eq(token))
+        .count(db)
+        .await?;
+    Ok(found > 0)
 }
 
 #[cfg(test)]
@@ -128,12 +123,11 @@ mod tests {
 
     #[tokio::test]
     async fn verify_token_bypasses_db_for_testing_token() {
-        // URI parsing is offline (driver connects lazily); the testing branch must
-        // return before any collection access, so this passes without a MongoDB.
-        let client = mongodb::Client::with_uri_str("mongodb://127.0.0.1:9")
+        // db::connect builds a lazy pool; the testing branch must return before
+        // any query runs, so this passes without a Postgres server.
+        let db = crate::db::connect("postgres://127.0.0.1:9/test")
             .await
             .unwrap();
-        let db = client.database("test");
         let mut config = cfg();
         config.testing = true;
         assert!(verify_token("testing", &db, &config).await.unwrap());

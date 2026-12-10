@@ -2,7 +2,7 @@
 
 The **ollama-token-api** project adds bearer authentication to Ollama, allowing
 users to secure their access without needing different client libraries. It
-validates tokens stored in a MongoDB database and reverse proxies requests to an
+validates tokens stored in a PostgreSQL database and reverse proxies requests to an
 Ollama (or llama.cpp) server.
 
 On top of plain proxying, it includes a **compatibility layer** that rewrites
@@ -11,8 +11,9 @@ against Ollama/llama.cpp backends that don't fully implement that API —
 flattening namespaced tools, stubbing `web_search`, normalizing reasoning
 items, and restoring names and usage fields on the way back.
 
-The server is written in Rust using [warp](https://docs.rs/warp) and
-[tokio](https://tokio.rs), and listens on `0.0.0.0:8000`.
+The server is written in Rust using [warp](https://docs.rs/warp),
+[SeaORM](https://www.sea-ql.org/SeaORM/), and [tokio](https://tokio.rs), and
+listens on `0.0.0.0:8000`.
 
 ## Table of Contents
 
@@ -23,15 +24,16 @@ The server is written in Rust using [warp](https://docs.rs/warp) and
   - [Using Docker (Recommended)](#using-docker-recommended)
   - [Manual Installation](#manual-installation)
 - [Usage](#usage)
+  - [Managing Tokens](#managing-tokens)
 - [Contributing](#contributing)
 - [License](#license)
 
 ## Features
 
-- **Bearer Authorization:** Validate OAuth2 bearer tokens stored in MongoDB
+- **Bearer Authorization:** Validate OAuth2 bearer tokens stored in PostgreSQL
   before proxying any request.
-- **MongoDB Token Storage:** Tokens are looked up in the `tokens` collection of
-  the `ollama` database.
+- **PostgreSQL Token Storage:** Tokens are looked up in the `tokens` table via
+  SeaORM.
 - **Reverse Proxying:** Stream requests and responses (including SSE) through to
   the configured Ollama server.
 - **Responses API Compatibility:** Rewrite OpenAI Responses API requests so they
@@ -44,8 +46,8 @@ The server is written in Rust using [warp](https://docs.rs/warp) and
 ## How It Works
 
 1. **Authentication.** Every request must include an `Authorization: Bearer
-   <token>` header. The token is checked against the `token` field in the
-   MongoDB `tokens` collection. Unauthenticated requests receive a `401`.
+   <token>` header. The token is checked against the `token` column in the
+   PostgreSQL `tokens` table. Unauthenticated requests receive a `401`.
 2. **Request rewrite.** For requests matching the Responses API path (by
    default `/v1/responses`), the JSON body is normalized before forwarding:
    - `namespace`-wrapped tools are flattened into plain `function` tools with a
@@ -74,7 +76,7 @@ All configuration is done through environment variables.
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `MONGODB_URI` | Yes | — | MongoDB connection string. Tokens are read from the `ollama` database, `tokens` collection. |
+| `DATABASE_URL` | Yes | — | PostgreSQL connection string, e.g. `postgres://user:pass@host:5432/ollama`. Tokens are read from the `tokens` table. |
 | `OLLAMA_URL` | Yes | — | Base URL of the Ollama/llama.cpp server to proxy to. A trailing slash is ignored. |
 | `UPSTREAM_API_KEY` | No | _(empty)_ | If set, sent to the upstream as `Authorization: Bearer <key>`. |
 | `TESTING` | No | `false` | When enabled (any value other than empty, `0`, or `false`), the literal token `testing` bypasses the database check. |
@@ -108,7 +110,7 @@ If you aim to contribute or access the latest development builds, use our
 dedicated registry.
 
 ```sh
-docker pull forgejo.clowdertech.com/clowdertech/ollama-token-api:master
+docker pull git.clowdertech.com/clowdertech/ollama-token-api:master
 ```
 
 #### Running with Docker Compose
@@ -123,7 +125,7 @@ docker compose up --build
 Create a `.env` file with at least the required variables:
 
 ```dotenv
-MONGODB_URI=mongodb://user:pass@localhost:27017
+DATABASE_URL=postgres://user:pass@localhost:5432/ollama
 OLLAMA_URL=http://host.docker.internal:11434
 ```
 
@@ -137,10 +139,10 @@ cargo build --release
 ```
 
 The binary is written to `target/release/ollama-token-api`. Provide the
-required environment variables (`MONGODB_URI` and `OLLAMA_URL`) and run it:
+required environment variables (`DATABASE_URL` and `OLLAMA_URL`) and run it:
 
 ```sh
-MONGODB_URI=mongodb://localhost:27017 \
+DATABASE_URL=postgres://localhost:5432/ollama \
 OLLAMA_URL=http://localhost:11434 \
 ./target/release/ollama-token-api
 ```
@@ -159,11 +161,36 @@ curl http://localhost:8000/api/chat \
   -d '{"model": "llama3", "messages": [{"role": "user", "content": "hi"}]}'
 ```
 
-To provision a token, insert a document with a `token` field into the `tokens`
-collection of the `ollama` database:
+The `tokens` table is created and kept in sync with the entity definition
+automatically at startup (SeaORM entity-first schema sync), so no manual DDL is
+required.
+
+### Managing Tokens
+
+The server binary doubles as a token management CLI. It only needs
+`DATABASE_URL` (`OLLAMA_URL` is not required), so you can run it inside the
+running container:
 
 ```sh
-mongosh mongodb://localhost:27017/ollama --eval 'db.tokens.insertOne({ token: "your-secret-token" })'
+# Generate a random 40-character token, store it, and print it
+docker exec -it <container> /app/server token gen
+
+# Store a specific token of your choosing
+docker exec -it <container> /app/server token add your-secret-token
+
+# List all stored tokens
+docker exec -it <container> /app/server token list
+
+# Revoke a token
+docker exec -it <container> /app/server token rm your-secret-token
+```
+
+The same subcommands work against any database directly, e.g. from an admin
+host:
+
+```sh
+DATABASE_URL=postgres://user:pass@host:5432/ollama \
+  ./ollama-token-api token gen
 ```
 
 ## Contributing
@@ -172,7 +199,7 @@ Contributions are highly welcomed! If you wish to contribute to this project,
 please follow these steps:
 
 1. Fork this repository using Forgejo
-   (https://forgejo.clowdertech.com/clowdertech/ollama-token-api).
+   (https://git.clowdertech.com/clowdertech/ollama-token-api).
 2. Create a new feature branch from `master`.
 3. Commit your changes following standard conventions.
 4. Push the branch to your fork and create a Pull Request.

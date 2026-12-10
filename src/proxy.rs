@@ -327,8 +327,12 @@ fn with_http_client(
     warp::any().map(move || client.clone())
 }
 
-pub async fn run(config: Arc<Config>, db: mongodb::Database, http_client: reqwest::Client) {
-    // Auth filter: extract bearer token, verify against MongoDB
+pub async fn run(
+    config: Arc<Config>,
+    db: sea_orm::DatabaseConnection,
+    http_client: reqwest::Client,
+) {
+    // Auth filter: extract bearer token, verify against Postgres
     let db_for_filter = db.clone();
     let config_for_filter = config.clone();
 
